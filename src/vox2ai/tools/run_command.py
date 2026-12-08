@@ -1,15 +1,21 @@
-"""Run shell command tool."""
+"""Shell command tool routed through vox2ai.commands safety checks."""
 
 from __future__ import annotations
 
-import subprocess
+from pathlib import Path
 from typing import Any
 
 from vox2ai.agent.tools_base import RiskLevel, Tool, ToolResult
+from vox2ai.commands import is_blocked, run_command
+from vox2ai.config import SafetyConfig
+from vox2ai.errors import CommandExecutionError
 
 
 class RunCommandTool(Tool):
-    """Execute a shell command and return stdout/stderr."""
+    """Run a shell command on the user's PC (gated by safety policy & approval)."""
+
+    def __init__(self, safety: SafetyConfig) -> None:
+        self._safety = safety
 
     @property
     def name(self) -> str:
@@ -17,52 +23,72 @@ class RunCommandTool(Tool):
 
     @property
     def description(self) -> str:
-        return "Execute a shell command. Returns stdout, stderr, exit code."
+        return (
+            "Run a shell command on this Linux machine (git, systemctl, files, system info, etc.). "
+            "Prefer simple, direct commands. Destructive commands are blocked."
+        )
 
     @property
     def risk_level(self) -> RiskLevel:
-        return RiskLevel.WORKSPACE_WRITE
+        return RiskLevel.WRITE
 
     @property
     def parameters_schema(self) -> dict[str, Any]:
         return {
             "type": "object",
             "properties": {
-                "command": {"type": "string", "description": "Shell command to execute"},
-                "timeout": {"type": "integer", "description": "Timeout in seconds (default 30)"},
+                "command": {
+                    "type": "string",
+                    "description": "The shell command to run.",
+                },
             },
             "required": ["command"],
         }
 
-    def execute(self, command: str = "", timeout: int = 30, **kwargs: Any) -> ToolResult:
-        if not command.strip():
-            return ToolResult(success=False, output="", error="Empty command")
-        try:
-            result = subprocess.run(
-                command,
-                shell=True,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                cwd=kwargs.get("cwd"),
-            )
-            output = result.stdout.strip()
-            stderr = result.stderr.strip()
-            exit_code = result.returncode
+    def summarize(self, args: dict[str, Any]) -> str:
+        cmd = str(args.get("command", "")).strip()
+        return cmd if len(cmd) <= 80 else cmd[:77] + "..."
 
-            parts = []
-            if output:
-                parts.append(f"stdout:\n{output}")
-            if stderr:
-                parts.append(f"stderr:\n{stderr}")
-            parts.append(f"exit_code: {exit_code}")
-
+    def execute(self, command: str = "", **_kwargs: Any) -> ToolResult:
+        cmd = command.strip()
+        if not cmd:
+            return ToolResult(success=False, output="", error="Empty command.")
+        if is_blocked(cmd, self._safety):
             return ToolResult(
-                success=exit_code == 0,
-                output="\n".join(parts),
-                error=stderr if exit_code != 0 else "",
+                success=False,
+                output="",
+                error=f"Command blocked by safety policy: {cmd}",
             )
-        except subprocess.TimeoutExpired:
-            return ToolResult(success=False, output="", error=f"Command timed out after {timeout}s")
-        except Exception as e:
-            return ToolResult(success=False, output="", error=str(e))
+
+        cwd = Path(self._safety.working_directory).expanduser()
+        if not cwd.exists():
+            cwd = Path.home()
+
+        try:
+            result = run_command(
+                command=cmd,
+                working_directory=cwd,
+                timeout_seconds=self._safety.timeout_seconds,
+                max_output_chars=self._safety.max_output_chars,
+            )
+        except CommandExecutionError as exc:
+            return ToolResult(success=False, output="", error=str(exc))
+
+        if result.timed_out:
+            return ToolResult(
+                success=False,
+                output=result.stdout.strip(),
+                error=f"Command timed out after {self._safety.timeout_seconds}s.",
+            )
+
+        parts: list[str] = []
+        if result.stdout.strip():
+            parts.append(result.stdout.strip())
+        if result.stderr.strip():
+            parts.append(f"stderr:\n{result.stderr.strip()}")
+        output = "\n".join(parts) or f"(exited with code {result.exit_code})"
+        return ToolResult(
+            success=result.exit_code == 0,
+            output=output,
+            error=result.stderr.strip() if result.exit_code != 0 else "",
+        )

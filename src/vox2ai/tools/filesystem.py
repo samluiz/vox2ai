@@ -1,4 +1,4 @@
-"""Filesystem tools — read, write, list, search."""
+"""Minimal filesystem tools: read_file and write_file."""
 
 from __future__ import annotations
 
@@ -7,9 +7,11 @@ from typing import Any
 
 from vox2ai.agent.tools_base import RiskLevel, Tool, ToolResult
 
+_MAX_READ_CHARS = 32000
+
 
 class ReadFileTool(Tool):
-    """Read file contents."""
+    """Read a text file or list a directory's entries."""
 
     @property
     def name(self) -> str:
@@ -17,86 +19,51 @@ class ReadFileTool(Tool):
 
     @property
     def description(self) -> str:
-        return "Read a file's contents. Returns the text content."
+        return "Read a file's contents (or list entries if path is a directory)."
 
     @property
     def risk_level(self) -> RiskLevel:
         return RiskLevel.READ_ONLY
 
-    def execute(self, path: str = "", **kwargs: Any) -> ToolResult:  # noqa: ARG002
-        if not path:
-            return ToolResult(success=False, output="", error="No path provided")
+    @property
+    def parameters_schema(self) -> dict[str, Any]:
+        return {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "File or directory path (supports ~).",
+                },
+            },
+            "required": ["path"],
+        }
+
+    def summarize(self, args: dict[str, Any]) -> str:
+        return f"Read {args.get('path', '')}"
+
+    def execute(self, path: str = "", **_kwargs: Any) -> ToolResult:
+        if not path.strip():
+            return ToolResult(success=False, output="", error="No path provided.")
         try:
-            p = Path(path).expanduser().resolve()
-            if not p.exists():
-                return ToolResult(success=False, output="", error=f"File not found: {path}")
-            content = p.read_text(errors="replace")
-            # ponytail: truncate large files
-            if len(content) > 50000:
-                content = content[:50000] + "\n... (truncated)"
+            target = Path(path).expanduser().resolve()
+            if not target.exists():
+                return ToolResult(success=False, output="", error=f"Not found: {path}")
+            if target.is_dir():
+                entries = [
+                    f"{'[dir] ' if item.is_dir() else ''}{item.name}"
+                    for item in sorted(target.iterdir())[:200]
+                ]
+                return ToolResult(success=True, output="\n".join(entries) or "(empty directory)")
+            content = target.read_text(errors="replace")
+            if len(content) > _MAX_READ_CHARS:
+                content = content[:_MAX_READ_CHARS] + "\n... (truncated)"
             return ToolResult(success=True, output=content)
-        except Exception as e:
-            return ToolResult(success=False, output="", error=str(e))
-
-
-class ListDirectoryTool(Tool):
-    """List directory contents."""
-
-    @property
-    def name(self) -> str:
-        return "list_directory"
-
-    @property
-    def description(self) -> str:
-        return "List files and directories. Returns names with type indicators."
-
-    @property
-    def risk_level(self) -> RiskLevel:
-        return RiskLevel.READ_ONLY
-
-    def execute(self, path: str = ".", **kwargs: Any) -> ToolResult:  # noqa: ARG002
-        try:
-            p = Path(path).expanduser().resolve()
-            if not p.is_dir():
-                return ToolResult(success=False, output="", error=f"Not a directory: {path}")
-            entries = []
-            for item in sorted(p.iterdir()):
-                prefix = "d" if item.is_dir() else "f"
-                entries.append(f"[{prefix}] {item.name}")
-            return ToolResult(success=True, output="\n".join(entries[:200]))
-        except Exception as e:
-            return ToolResult(success=False, output="", error=str(e))
-
-
-class SearchFilesTool(Tool):
-    """Search for files matching a pattern."""
-
-    @property
-    def name(self) -> str:
-        return "search_files"
-
-    @property
-    def description(self) -> str:
-        return "Find files matching a glob pattern. Returns matching paths."
-
-    @property
-    def risk_level(self) -> RiskLevel:
-        return RiskLevel.READ_ONLY
-
-    def execute(self, pattern: str = "", path: str = ".", **kwargs: Any) -> ToolResult:  # noqa: ARG002
-        if not pattern:
-            return ToolResult(success=False, output="", error="No pattern provided")
-        try:
-            p = Path(path).expanduser().resolve()
-            matches = list(p.glob(pattern))
-            paths = [str(m) for m in matches[:100]]
-            return ToolResult(success=True, output="\n".join(paths) if paths else "No matches")
-        except Exception as e:
-            return ToolResult(success=False, output="", error=str(e))
+        except Exception as exc:
+            return ToolResult(success=False, output="", error=str(exc))
 
 
 class WriteFileTool(Tool):
-    """Write content to a file."""
+    """Write text content to a file (always requires user approval)."""
 
     @property
     def name(self) -> str:
@@ -104,19 +71,39 @@ class WriteFileTool(Tool):
 
     @property
     def description(self) -> str:
-        return "Write content to a file. Creates parent directories if needed."
+        return "Write text content to a file, creating parent directories if needed."
 
     @property
     def risk_level(self) -> RiskLevel:
-        return RiskLevel.WORKSPACE_WRITE
+        return RiskLevel.WRITE
 
-    def execute(self, path: str = "", content: str = "", **kwargs: Any) -> ToolResult:  # noqa: ARG002
-        if not path:
-            return ToolResult(success=False, output="", error="No path provided")
+    @property
+    def parameters_schema(self) -> dict[str, Any]:
+        return {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Destination file path (supports ~).",
+                },
+                "content": {
+                    "type": "string",
+                    "description": "Full text content to write.",
+                },
+            },
+            "required": ["path", "content"],
+        }
+
+    def summarize(self, args: dict[str, Any]) -> str:
+        return f"Write {args.get('path', '')}"
+
+    def execute(self, path: str = "", content: str = "", **_kwargs: Any) -> ToolResult:
+        if not path.strip():
+            return ToolResult(success=False, output="", error="No path provided.")
         try:
-            p = Path(path).expanduser().resolve()
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(content)
-            return ToolResult(success=True, output=f"Wrote {len(content)} bytes to {p}")
-        except Exception as e:
-            return ToolResult(success=False, output="", error=str(e))
+            target = Path(path).expanduser().resolve()
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content)
+            return ToolResult(success=True, output=f"Wrote {len(content)} characters to {target}")
+        except Exception as exc:
+            return ToolResult(success=False, output="", error=str(exc))

@@ -1,70 +1,31 @@
 # AGENTS.md — vox2ai
 
-Compact repo guide for OpenCode sessions.
+Compact repo guide for coding sessions.
 
 ## Project shape
 
-- Python package lives in `src/vox2ai/`; CLI entry point is `vox2ai` → `vox2ai.cli:cli`.
-- Requires **Python >= 3.11**.
-- There are **two desktop frontends**:
-  - **PySide6/Qt overlay** (`vox2ai` or `vox2ai overlay`) — default, push-to-talk floating window.
-  - **Tauri/React desktop app** (`vox2ai desktop`) — launches the Python WebSocket backend **and** `npm run tauri dev` from `desktop/`.
-- The Tauri frontend talks to the Python backend over WebSocket (default `ws://127.0.0.1:8765`). `vox2ai server` starts only the backend.
-- One-shot CLI modes: `vox2ai ask` (transcribe + LLM), `vox2ai dict` (transcribe only), `vox2ai tui` (Textual TUI).
+- **Single desktop frontend**: GNOME Shell extension in `gnome-extension/` talking over WebSocket (`ws://127.0.0.1:8765`) to a `systemd --user` Python backend.
+- **Python backend**: `src/vox2ai/` (requires Python >= 3.11), CLI entry point `vox2ai` → `vox2ai.cli:cli`.
+- **Unified agent**: `src/vox2ai/agent/loop.py` uses native OpenAI tool calling (`src/vox2ai/llm.py`) with 5 core tools (`run_command`, `read_file`, `write_file`, `clipboard`, `open_target`) and a real async approval gate (`request_approval`).
+- **Minimal config**: `src/vox2ai/config.py` (`~/.config/vox2ai/config.toml`) is the single source of truth (`[llm]`, `[voice]`, `[safety]`, `[server]`). GSettings (`gnome-extension/schemas/org.gnome.shell.extensions.vox2ai.gschema.xml`) only stores GNOME UI/shortcut keys.
 
-## Setup
+## Setup & Verification
 
 ```bash
 pip install -e ".[dev]"
-```
-
-Optional global-hotkey support (Linux evdev): install with `pip install -e ".[dev,evdev]"`.
-
-## Verification
-
-```bash
 ruff check .
 ruff format --check .
 mypy src
 pytest
 ```
 
-- `ruff` target is **py311**, line length **100**, double quotes.
-- `mypy` runs in **strict** mode but explicitly excludes `tests/`.
-- `pytest` uses `pythonpath = ["src"]` and `asyncio_mode = "auto"`.
+- `ruff`: target `py311`, line length `100`, double quotes.
+- `mypy`: `strict = true`, excludes `tests/`.
+- `pytest`: `pythonpath = ["src"]`, `asyncio_mode = "auto"`.
+- After editing the GNOME schema XML, run `glib-compile-schemas gnome-extension/schemas`.
+- Never use deprecated `add_actor` in `gnome-extension/`; always use `add_child`.
 
-## Running locally
+## Safety model
 
-```bash
-vox2ai init                 # create ~/.config/vox2ai/config.toml
-export OPENAI_API_KEY=...   # or whatever api_key_env points to
-vox2ai doctor               # sanity-check dependencies
-vox2ai                      # default Qt overlay
-vox2ai tui                  # terminal fallback
-```
-
-Tauri/React dev loop:
-
-```bash
-cd desktop && npm install && npm run tauri dev   # launches Vite on port 1420
-# in another terminal:
-vox2ai server
-```
-
-## Config notes
-
-- Config path: `~/.config/vox2ai/config.toml` (respects `XDG_CONFIG_HOME`).
-- Default activation backend is `"window"`, **not** `"evdev"`. `evdev` gives global push-to-talk but requires the optional dependency and appropriate permissions.
-- Tests isolate config via `monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))`.
-
-## Architecture gotchas
-
-- **Two overlay codebases**: `src/vox2ai/desktop_app.py` (Qt) and `desktop/src-tauri/` + `desktop/src/` (Tauri). They share the same pipeline code (`stt`, `llm`, `agent`, `commands`) but have separate UI state machines.
-- `vox2ai desktop` spawns `npm run tauri dev` in a daemon thread and then runs `run_server()`; it does not build a release binary.
-- Command execution uses `subprocess.run(..., shell=True)`. The permission model is in `src/vox2ai/commands.py`: blocked patterns always block, and `ask-before-run` requires approval for non-blocked commands.
-- The LLM agent returns a small JSON decision object (`answer` | `clarification` | `command`); `src/vox2ai/agent.py` strips markdown fences and falls back to treating the response as a plain answer if parsing fails.
-
-## What to avoid changing casually
-
-- Do not rename `src/vox2ai/__main__.py` or move the CLI entry point without updating `[project.scripts]` in `pyproject.toml`.
-- Do not widen mypy strictness or ruff line length without a dedicated PR — both are intentionally configured.
+- `src/vox2ai/commands.py` enforces `blocked_patterns` (always rejected) and `requires_approval` (`ask` vs `safe_only`).
+- `AgentLoop` pauses on an `asyncio.Future` awaiting `approve_tool` / `deny_tool` before executing any tool requiring confirmation (`write_file`, unapproved `run_command`, `open_target` in `ask` mode).

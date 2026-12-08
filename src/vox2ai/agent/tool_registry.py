@@ -1,48 +1,27 @@
-"""Tool registry — discovers and manages available tools."""
+"""Explicit registry of the 5 core PC-agent tools."""
 
 from __future__ import annotations
 
-import importlib
-import logging
-import pkgutil
+from typing import Any
 
 from vox2ai.agent.tools_base import Tool
-
-log = logging.getLogger(__name__)
+from vox2ai.config import SafetyConfig
+from vox2ai.tools.clipboard import ClipboardTool
+from vox2ai.tools.filesystem import ReadFileTool, WriteFileTool
+from vox2ai.tools.open_target import OpenTargetTool
+from vox2ai.tools.run_command import RunCommandTool
 
 
 class ToolRegistry:
-    """Discovers tools from vox2ai.tools package and provides them to the planner."""
+    """Holds the active set of tools exposed to the unified agent."""
 
-    def __init__(self) -> None:
+    def __init__(self, tools: list[Tool] | None = None) -> None:
         self._tools: dict[str, Tool] = {}
+        for tool in tools or []:
+            self.register(tool)
 
-    def discover(self) -> None:
-        """Auto-discover all Tool subclasses in vox2ai.tools."""
-        import vox2ai.tools as tools_pkg
-
-        for _importer, modname, _ispkg in pkgutil.iter_modules(tools_pkg.__path__):
-            if modname.startswith("_"):
-                continue
-            fqmn = f"vox2ai.tools.{modname}"
-            try:
-                mod = importlib.import_module(fqmn)
-            except Exception:
-                log.exception("Failed to import tool module %s", fqmn)
-                continue
-            for attr in dir(mod):
-                obj = getattr(mod, attr)
-                if (
-                    isinstance(obj, type)
-                    and issubclass(obj, Tool)
-                    and obj is not Tool
-                ):
-                    try:
-                        instance = obj()
-                        self._tools[instance.name] = instance
-                        log.debug("Registered tool: %s", instance.name)
-                    except Exception:
-                        log.exception("Failed to instantiate tool %s", attr)
+    def register(self, tool: Tool) -> None:
+        self._tools[tool.name] = tool
 
     def get(self, name: str) -> Tool | None:
         return self._tools.get(name)
@@ -50,9 +29,18 @@ class ToolRegistry:
     def available(self) -> list[Tool]:
         return list(self._tools.values())
 
-    def schemas_for_prompt(self) -> str:
-        """Return tool descriptions for inclusion in LLM prompt."""
-        lines = []
-        for t in self._tools.values():
-            lines.append(f"- {t.name}: {t.description} (risk: {t.risk_level})")
-        return "\n".join(lines)
+    def openai_schemas(self) -> list[dict[str, Any]]:
+        return [tool.to_openai_schema() for tool in self._tools.values()]
+
+
+def build_default_registry(safety: SafetyConfig) -> ToolRegistry:
+    """Create the default 5-tool PC agent registry."""
+    return ToolRegistry(
+        [
+            RunCommandTool(safety),
+            ReadFileTool(),
+            WriteFileTool(),
+            ClipboardTool(),
+            OpenTargetTool(),
+        ]
+    )

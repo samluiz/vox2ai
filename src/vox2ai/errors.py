@@ -23,12 +23,4 @@ class CommandExecutionError(Vox2AIError):
 
 
 class AgentError(Vox2AIError):
-    """Agent decision/parsing errors."""
-
-
-class HotkeyError(Vox2AIError):
-    """Global hotkey listener errors."""
-
-
-class OverlayError(Vox2AIError):
-    """Desktop overlay errors."""
+    """Agent loop or tool errors."""

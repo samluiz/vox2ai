@@ -1,4 +1,4 @@
-"""In-memory conversation context for the GNOME backend session."""
+"""In-memory session conversation history for the unified agent."""
 
 from __future__ import annotations
 
@@ -10,53 +10,25 @@ Role = Literal["user", "assistant"]
 
 @dataclass
 class ConversationMemory:
-    """Bounded, session-only conversation memory."""
+    """Always-on, bounded in-memory chat history (cleared on New Chat)."""
 
-    enabled: bool = False
-    max_turns: int = 8
-    turns: list[dict[str, str]] = field(default_factory=list)
+    max_turns: int = 10
+    messages: list[dict[str, str]] = field(default_factory=list)
 
     @property
     def max_messages(self) -> int:
-        return max(1, self.max_turns * 2)
-
-    def set_enabled(self, enabled: bool) -> None:
-        self.enabled = enabled
-        if not enabled:
-            self.clear()
-
-    def set_max_turns(self, max_turns: int) -> None:
-        self.max_turns = max(1, max_turns)
-        self._trim()
+        return max(2, self.max_turns * 2)
 
     def append(self, role: Role, content: str) -> None:
-        if not self.enabled:
-            return
         text = content.strip()
         if not text:
             return
-        self.turns.append({"role": role, "content": text})
-        self._trim()
+        self.messages.append({"role": role, "content": text})
+        if len(self.messages) > self.max_messages:
+            self.messages = self.messages[-self.max_messages :]
+
+    def as_chat_messages(self) -> list[dict[str, str]]:
+        return [dict(m) for m in self.messages]
 
     def clear(self) -> None:
-        self.turns.clear()
-
-    def prompt_context(self) -> str:
-        if not self.enabled or not self.turns:
-            return ""
-        lines = ["Recent conversation in this app session:"]
-        for item in self.turns[-self.max_messages :]:
-            role = "User" if item.get("role") == "user" else "Assistant"
-            lines.append(f"{role}: {item.get('content', '')}")
-        return "\n".join(lines)
-
-    def state(self) -> dict[str, int | bool]:
-        return {
-            "enabled": self.enabled,
-            "turn_count": len(self.turns),
-            "max_turns": self.max_turns,
-        }
-
-    def _trim(self) -> None:
-        if len(self.turns) > self.max_messages:
-            self.turns = self.turns[-self.max_messages :]
+        self.messages.clear()

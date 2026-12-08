@@ -468,6 +468,42 @@
   padding: 0;
 }
 
+.vox2ai-screen-attachment {
+  margin: 2px 0 5px;
+  padding: 6px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.045);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07);
+}
+
+.vox2ai-screen-preview {
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.vox2ai-screen-preview-fallback {
+  min-width: 42px;
+  min-height: 42px;
+  padding: 10px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.vox2ai-screen-attachment-details {
+  padding: 2px 0;
+}
+
+.vox2ai-screen-attachment-title {
+  font-size: 10px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.88);
+}
+
+.vox2ai-screen-attachment-subtitle {
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.5);
+}
+
 .vox2ai-jump-latest-btn {
   border-radius: 12px;
   padding: 5px 11px;

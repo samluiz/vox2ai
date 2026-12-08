@@ -1,192 +1,161 @@
-"""Provider adapter system for vox2ai.
-
-Each provider implements a ``ProviderAdapter`` that handles authentication,
-model listing, and chat completion.  OpenAI-compatible providers use a shared
-adapter, while others (Gemini, Claude) need custom adapters.
-"""
+"""Provider templates, credential resolution, and connection testing."""
 
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
+import os
 from dataclasses import dataclass
 
+import httpx
 
-@dataclass
+from vox2ai.config import LLMConfig, ProviderId
+from vox2ai.secrets import get_secret_store
+
+
+@dataclass(frozen=True)
 class ProviderTemplate:
-    provider_id: str
+    provider_id: ProviderId
     display_name: str
     base_url: str
-    auth_type: str  # "bearer", "optional", "none", "custom"
-    models_endpoint: str = "/models"
-    env_var_hint: str = ""
+    default_model: str
+    env_var: str
+    requires_api_key: bool
 
 
-# ── Built-in provider templates ───────────────────────────────
-
-PROVIDER_TEMPLATES: dict[str, ProviderTemplate] = {
+PROVIDER_TEMPLATES: dict[ProviderId, ProviderTemplate] = {
     "openai": ProviderTemplate(
         provider_id="openai",
         display_name="OpenAI",
         base_url="https://api.openai.com/v1",
-        auth_type="bearer",
-        env_var_hint="OPENAI_API_KEY",
+        default_model="gpt-4.1-mini",
+        env_var="OPENAI_API_KEY",
+        requires_api_key=True,
     ),
     "openrouter": ProviderTemplate(
         provider_id="openrouter",
         display_name="OpenRouter",
         base_url="https://openrouter.ai/api/v1",
-        auth_type="bearer",
-        env_var_hint="OPENROUTER_API_KEY",
-    ),
-    "lmstudio": ProviderTemplate(
-        provider_id="lmstudio",
-        display_name="LM Studio",
-        base_url="http://localhost:1234/v1",
-        auth_type="optional",
-        models_endpoint="/v1/models",
+        default_model="openai/gpt-4.1-mini",
+        env_var="OPENROUTER_API_KEY",
+        requires_api_key=True,
     ),
     "ollama": ProviderTemplate(
         provider_id="ollama",
-        display_name="Ollama",
-        base_url="http://localhost:11434",
-        auth_type="none",
-        models_endpoint="/api/tags",
+        display_name="Ollama (Local)",
+        base_url="http://127.0.0.1:11434/v1",
+        default_model="llama3.2",
+        env_var="OLLAMA_API_KEY",
+        requires_api_key=False,
+    ),
+    "lmstudio": ProviderTemplate(
+        provider_id="lmstudio",
+        display_name="LM Studio (Local)",
+        base_url="http://127.0.0.1:1234/v1",
+        default_model="local-model",
+        env_var="LMSTUDIO_API_KEY",
+        requires_api_key=False,
     ),
     "custom": ProviderTemplate(
         provider_id="custom",
-        display_name="Custom OpenAI-compatible",
+        display_name="Custom OpenAI-Compatible",
         base_url="",
-        auth_type="bearer_or_none",
-        models_endpoint="/v1/models",
+        default_model="gpt-4.1-mini",
+        env_var="OPENAI_API_KEY",
+        requires_api_key=False,
     ),
 }
 
 
-def get_template(provider_id: str) -> ProviderTemplate | None:
-    return PROVIDER_TEMPLATES.get(provider_id)
+def get_template(provider_id: str) -> ProviderTemplate:
+    for key, template in PROVIDER_TEMPLATES.items():
+        if key == provider_id:
+            return template
+    return PROVIDER_TEMPLATES["openai"]
 
 
-def list_provider_ids() -> list[str]:
-    return list(PROVIDER_TEMPLATES.keys())
+def resolve_base_url(config: LLMConfig) -> str:
+    if config.base_url.strip():
+        return config.base_url.strip().rstrip("/")
+    return get_template(config.provider).base_url.rstrip("/")
 
 
-# ── Provider adapter base ─────────────────────────────────────
+def resolve_model(config: LLMConfig) -> str:
+    if config.model.strip():
+        return config.model.strip()
+    return get_template(config.provider).default_model
 
 
-class ProviderAdapter(ABC):
-    """Abstract base for provider-specific API adapters."""
-
-    def __init__(self, base_url: str, api_key: str | None, model: str) -> None:
-        self._base_url = base_url.rstrip("/")
-        self._api_key = api_key or ""
-        self._model = model
-
-    @abstractmethod
-    def test_connection(self) -> tuple[bool, str]:
-        """Test the provider connection.  Returns (ok, message)."""
-        ...
-
-    @abstractmethod
-    def list_models(self) -> tuple[list[dict[str, str]], str]:
-        """Fetch available models.  Returns (models, error_message)."""
-        ...
+def resolve_api_key(config: LLMConfig, override: str | None = None) -> str:
+    """Resolve an API key from explicit override, env var, keyring, or config."""
+    template = get_template(config.provider)
+    env_var = config.api_key_env.strip() or template.env_var
+    candidates = (
+        override,
+        config.api_key,
+        os.environ.get(env_var) if env_var else None,
+        get_secret_store().get("api_key"),
+    )
+    for candidate in candidates:
+        key = (candidate or "").strip()
+        if key:
+            return key
+    return ""
 
 
-class OpenAICompatibleAdapter(ProviderAdapter):
-    """Adapter for any OpenAI-compatible chat API."""
-
-    def _headers(self) -> dict[str, str]:
-        headers = {"Content-Type": "application/json"}
-        if self._api_key:
-            headers["Authorization"] = f"Bearer {self._api_key}"
-        return headers
-
-    def test_connection(self) -> tuple[bool, str]:
-        import httpx
-
-        try:
-            resp = httpx.get(
-                f"{self._base_url}/models",
-                headers=self._headers(),
-                timeout=10,
-            )
-            if resp.status_code == 200:
-                return True, "Connection successful."
-            if resp.status_code == 401:
-                return False, "Authentication failed. Check your API key."
-            return False, f"Server returned status {resp.status_code}."
-        except httpx.ConnectError:
-            return False, f"Could not connect to {self._base_url}."
-        except httpx.TimeoutException:
-            return False, "Connection timed out."
-        except Exception as exc:
-            return False, str(exc)
-
-    def list_models(self) -> tuple[list[dict[str, str]], str]:
-        import httpx
-
-        try:
-            resp = httpx.get(
-                f"{self._base_url}/models",
-                headers=self._headers(),
-                timeout=15,
-            )
-            if resp.status_code != 200:
-                return [], f"Failed to fetch models (HTTP {resp.status_code})."
-            data = resp.json()
-            models = [
-                {"id": m.get("id", ""), "name": m.get("id", "")}
-                for m in data.get("data", [])
-                if isinstance(m, dict) and m.get("id")
-            ]
-            models.sort(key=lambda m: m["id"])
-            return models, ""
-        except Exception as exc:
-            return [], str(exc)
+def is_provider_configured(config: LLMConfig) -> bool:
+    template = get_template(config.provider)
+    if not resolve_base_url(config) or not resolve_model(config):
+        return False
+    if not template.requires_api_key:
+        return True
+    return bool(resolve_api_key(config))
 
 
-class OllamaAdapter(ProviderAdapter):
-    """Adapter for Ollama's local API."""
-
-    def test_connection(self) -> tuple[bool, str]:
-        import httpx
-
-        try:
-            resp = httpx.get(f"{self._base_url}/api/tags", timeout=10)
-            if resp.status_code == 200:
-                return True, "Ollama is running."
-            return False, f"Ollama returned status {resp.status_code}."
-        except httpx.ConnectError:
-            return False, "Could not connect to Ollama (is it running?)."
-        except Exception as exc:
-            return False, str(exc)
-
-    def list_models(self) -> tuple[list[dict[str, str]], str]:
-        import httpx
-
-        try:
-            resp = httpx.get(f"{self._base_url}/api/tags", timeout=15)
-            if resp.status_code != 200:
-                return [], f"Failed to fetch models (HTTP {resp.status_code})."
-            data = resp.json()
-            models = [
-                {"id": m.get("name", ""), "name": m.get("name", "")}
-                for m in data.get("models", [])
-                if isinstance(m, dict) and m.get("name")
-            ]
-            models.sort(key=lambda m: m["id"])
-            return models, ""
-        except Exception as exc:
-            return [], str(exc)
+def probe_ollama_model(timeout: float = 0.4) -> str | None:
+    """Return the first installed Ollama model name if Ollama is running locally."""
+    try:
+        resp = httpx.get("http://127.0.0.1:11434/api/tags", timeout=timeout)
+        if resp.status_code != 200:
+            return None
+        models = resp.json().get("models", [])
+        if isinstance(models, list) and models:
+            name = models[0].get("name")
+            if isinstance(name, str) and name.strip():
+                return name.strip()
+    except Exception:
+        return None
+    return None
 
 
-def create_adapter(
-    provider_id: str,
-    base_url: str,
-    api_key: str | None,
-    model: str,
-) -> ProviderAdapter:
-    """Factory: return the appropriate adapter for a provider."""
-    if provider_id == "ollama":
-        return OllamaAdapter(base_url, api_key, model)
-    return OpenAICompatibleAdapter(base_url, api_key, model)
+def test_provider_connection(config: LLMConfig) -> tuple[bool, str]:
+    """Quick connectivity & auth check against the configured LLM endpoint."""
+    base_url = resolve_base_url(config)
+    if not base_url:
+        return False, "Base URL is required for custom providers."
+
+    template = get_template(config.provider)
+    api_key = resolve_api_key(config)
+    if template.requires_api_key and not api_key:
+        return False, f"No API key configured (set {template.env_var} or paste one in Settings)."
+
+    headers: dict[str, str] = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    probe_url = (
+        f"{base_url[:-3]}/api/tags"
+        if config.provider == "ollama" and base_url.endswith("/v1")
+        else f"{base_url}/models"
+    )
+    try:
+        resp = httpx.get(probe_url, headers=headers, timeout=8.0)
+        if resp.status_code == 200:
+            return True, f"Connected to {template.display_name} ({resolve_model(config)})."
+        if resp.status_code in (401, 403):
+            return False, "Authentication failed — check your API key."
+        return False, f"Provider returned HTTP {resp.status_code}."
+    except httpx.ConnectError:
+        return False, f"Could not reach {base_url}."
+    except httpx.TimeoutException:
+        return False, f"Timed out connecting to {base_url}."
+    except Exception as exc:
+        return False, f"Connection error: {exc}"

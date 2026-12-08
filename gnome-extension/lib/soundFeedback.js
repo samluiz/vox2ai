@@ -1,4 +1,4 @@
-// Short, optional OS-native sound feedback.  All failures are non-fatal.
+// Subtle OS-native sound feedback (non-fatal if unavailable)
 
 export const SoundFeedback = class SoundFeedback {
     constructor(settings) {
@@ -13,30 +13,14 @@ export const SoundFeedback = class SoundFeedback {
         this._play('complete');
     }
 
-    playAutoStopped() {
-        this._play('complete');
-    }
-
-    playCancelled() {
-        this._play('dialog-information');
-    }
-
-    playCopySuccess() {
-        this._play('button-toggle-on');
-    }
-
-    playAnswerDone() {
-        this._play('complete');
-    }
-
     playError() {
         this._play('dialog-warning');
     }
 
     _enabled() {
         try {
-            return this._settings?.get_boolean('sound-feedback-enabled') ?? false;
-        } catch (e) {
+            return this._settings?.get_boolean('sound-feedback') ?? true;
+        } catch (_e) {
             return false;
         }
     }
@@ -46,9 +30,8 @@ export const SoundFeedback = class SoundFeedback {
             return;
         try {
             const player = global.display?.get_sound_player?.();
-            if (!player)
-                return;
-            player.play_from_theme(themeName, 'vox2ai', null);
+            if (player)
+                player.play_from_theme(themeName, 'vox2ai', null);
         } catch (e) {
             log(`[vox2ai] sound feedback unavailable: ${e}`);
         }
